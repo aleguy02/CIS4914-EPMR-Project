@@ -22,4 +22,4 @@ If Unity compilation or the Test Runner cannot run in the sandbox, ask the user 
 Our app reads from a notes.chart file under each song to populate a queue of Note objects that will be spawned during runtime. The chart file format specification is at docs/chart-file-format-spec.pdf
 
 ## Coding Style
-Prefer readability over cleverness. Avoid excessive safety checks for early returns.
+ Prioritize legible code, prefer realistic, shorter error catches (instead of excessively cautious), and check for any bugs. Review any new code you add until you believe it meets these standards.

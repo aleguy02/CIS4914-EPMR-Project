@@ -400,14 +400,7 @@ public class GameManager : MonoBehaviour
 
         if (error == null)
         {
-            try
-            {
-                Directory.Delete(DataManager.tmpDownloadDir, true);
-            }
-            finally
-            {
-                SceneManager.LoadScene("Menu");
-            }
+            SceneManager.LoadScene("Menu");
         }
         else
         {

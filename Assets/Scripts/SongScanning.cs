@@ -5,8 +5,6 @@ using System.Collections;
 using UnityEngine;
 using System.IO;
 using UnityEngine.SceneManagement;
-using System.Threading;
-using System.Text;
 using System.Linq;
 
 public class SongScanning : MonoBehaviour
@@ -40,8 +38,7 @@ public class SongScanning : MonoBehaviour
         asyncLoad.allowSceneActivation = false;
         while (songs == null)
         {
-            // Use a unique tmp/ directory so retries never reuse incomplete downloads.
-            string directory = Path.Combine(Path.GetTempPath(), "tmp", "epmr-songs", System.Guid.NewGuid().ToString("N"));
+            string directory = Path.Combine(Path.GetTempPath(), "manos-musicales-songs", "playlist-cache");
             var load = DataManager.LoadUserPlaylist(directory);
             while (!load.IsCompleted) yield return null;
             if (load.IsFaulted || load.IsCanceled)
@@ -57,9 +54,6 @@ public class SongScanning : MonoBehaviour
                     Debug.LogWarning($"Playlist loading failed: {error?.GetType().Name}: {error?.Message ?? "Operation canceled"}");
                 }
                 loadError = "Could not load your playlist. Check that you have set an active playlist in your dashboard.";
-                try { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
-                catch (IOException) { Debug.LogWarning("Could not remove incomplete song downloads."); }
-                catch (System.UnauthorizedAccessException) { Debug.LogWarning("Permission denied removing incomplete song downloads."); }
                 retryRequested = false;
                 while (!retryRequested) yield return null;
                 loadError = null;
