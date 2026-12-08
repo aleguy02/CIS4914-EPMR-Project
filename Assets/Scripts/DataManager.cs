@@ -39,6 +39,9 @@ public class DataManager : MonoBehaviour
         new List<Epmr.Gameplay.GameplaySession>();
 
     public static int currentSongId;
+    public static string currentSongName;
+    public static string currentSongArtist;
+    public static long currentSongLengthMs;
     public static HashSet<int> playlistSongIds = null;
     public static string playlistSessionId;
     public static string playlistSessionStartedAt;
@@ -209,6 +212,7 @@ public class DataManager : MonoBehaviour
         [Supabase.Postgrest.Attributes.Column("artist")] public string Artist { get; set; }
         [Supabase.Postgrest.Attributes.Column("notes_chart")] public string Chart { get; set; }
         [Supabase.Postgrest.Attributes.Column("song_ogg")] public string Audio { get; set; }
+        [Supabase.Postgrest.Attributes.Column("length")] public long LengthMs { get; set; }
     }
 
     [Supabase.Postgrest.Attributes.Table("Playlist")]
@@ -231,7 +235,7 @@ public class DataManager : MonoBehaviour
         string downloadDirectory = Path.Combine(cacheRoot, playlist.UserId.ToString(), playlist.PlaylistId.ToString());
         // Filter both parts of the composite playlist key; RLS restricts access to this user.
         var response = await supabase.From<SongRow>()
-            .Select("songID,name,artist,notes_chart,song_ogg,PlaylistSong!inner(playlistID,userID)")
+            .Select("songID,name,artist,length,notes_chart,song_ogg,PlaylistSong!inner(playlistID,userID)")
             .Filter("PlaylistSong.playlistID", Supabase.Postgrest.Constants.Operator.Equals, playlist.PlaylistId.ToString())
             .Filter("PlaylistSong.userID", Supabase.Postgrest.Constants.Operator.Equals, playlist.UserId.ToString())
             .Get();
@@ -251,6 +255,7 @@ public class DataManager : MonoBehaviour
             string artist = song.Artist ?? string.Empty;
             found.Add(new SongScanning.SongInfo {
                 songId = song.SongId,
+                lengthMs = song.LengthMs,
                 fileInfo = new FileInfo(Path.Combine(directory, "notes.chart")),
                 playbackFileInfo = new FileInfo(Path.Combine(directory, "song.ogg")),
                 name = song.Name,
