@@ -37,6 +37,12 @@ public class GameManager : MonoBehaviour
     private Button nextButton;
     private Button finishButton;
     private bool isPlaying;
+    public static bool IsPaused { get; private set; }
+    private double pauseStartedAt;
+    private double acceptSamplesAfter;
+    private float previousTimeScale;
+    private bool previousAudioPause;
+    private double GameplayElapsed => (IsPaused ? pauseStartedAt : Clock) - runClockOrigin;
     private double scheduledChartZeroDspTime;
     private double songDurationSeconds;
     private int perfectCount;
@@ -192,17 +198,28 @@ public class GameManager : MonoBehaviour
     void Update()
     {
         if (!isPlaying) return;
+        if (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame)
+        {
+            SetPaused(!IsPaused);
+            return;
+        }
+        if (IsPaused)
+        {
+            while (samples.TryDequeue(out _)) { }
+            return;
+        }
         // Audio and chart time zero follow the initial note travel delay.
         double progress = Math.Max(0, Math.Min(AudioSettings.dspTime - scheduledChartZeroDspTime,
             songDurationSeconds));
         progressText.text = FormatPlaybackTime(progress);
         float fraction = songDurationSeconds > 0 ? (float)(progress / songDurationSeconds) : 0f;
         progressMeter.rectTransform.anchorMax = new Vector2(fraction, 1);
-        double now = Clock - runClockOrigin;
+        double now = GameplayElapsed;
         double songEnd = chartOrigin + songPlayback.length;
         // Keep source selection on the main thread so input cannot change mid-frame.
         while (samples.TryDequeue(out SensorFrame frame))
         {
+            if (frame.Time <= acceptSamplesAfter) continue;
             double time = frame.Time - runClockOrigin;
             if (time < 0 || time <= lastKeyboardTime) continue;
             if (frame.Values.All(value => double.IsNaN(value) || double.IsInfinity(value))) continue;
@@ -224,6 +241,43 @@ public class GameManager : MonoBehaviour
         // Drain timestamped samples before expiring notes or completing the song.
         gameplaySession.Advance(Math.Min(now, songEnd));
         if (now >= songEnd) ReturnToSongSelector();
+    }
+
+    private void SetPaused(bool paused)
+    {
+        if (paused == IsPaused) return;
+        if (paused)
+        {
+            pauseStartedAt = Clock;
+            previousTimeScale = Time.timeScale;
+            previousAudioPause = AudioListener.pause;
+            IsPaused = true;
+            AudioListener.pause = true;
+            Time.timeScale = 0f;
+        }
+        else
+        {
+            double resumedAt = Clock;
+            runClockOrigin += resumedAt - pauseStartedAt;
+            acceptSamplesAfter = resumedAt;
+            while (samples.TryDequeue(out _)) { }
+            IsPaused = false;
+            AudioListener.pause = previousAudioPause;
+            Time.timeScale = previousTimeScale;
+        }
+    }
+
+    private void OnDisable()
+    {
+        // End at the frozen session time before restoring global Unity state.
+        if (isPlaying)
+        {
+            FinishAnalytics(false);
+            isPlaying = false;
+            songAudioSource.Stop();
+            noteSpawner.StopSpawning();
+        }
+        SetPaused(false);
     }
 
     private void OnJudged(GameplayNote note, string result)
@@ -419,6 +473,7 @@ public class GameManager : MonoBehaviour
     {
         FinishAnalytics(true);
         isPlaying = false;
+        SetPaused(false);
         songAudioSource.Stop();
         noteSpawner.StopSpawning();
         resultText.gameObject.SetActive(false);
@@ -428,7 +483,7 @@ public class GameManager : MonoBehaviour
     private void FinishAnalytics(bool finished)
     {
         if (gameplaySession == null) return;
-        double elapsed = Clock - runClockOrigin;
+        double elapsed = GameplayElapsed;
         double end = Math.Min(elapsed, chartOrigin + songPlayback.length);
         double completion = finished ? 100 : Math.Max(0, elapsed - chartOrigin) / songPlayback.length * 100;
         // Keep normal completion callbacks connected so final-window misses reach
@@ -479,6 +534,7 @@ public class GameManager : MonoBehaviour
     void OnDestroy()
     {
         if (isPlaying) FinishAnalytics(false);
+        SetPaused(false);
         running = false;
         serialThread?.Join(1000);
         // The worker owns and disposes the port, including during discovery.
