@@ -38,10 +38,11 @@ public class GameManager : MonoBehaviour
     private Button finishButton;
     private bool isPlaying;
     private double scheduledChartZeroDspTime;
+    private double songDurationSeconds;
     private int perfectCount;
     private int goodCount;
     private int missCount;
-    private int streakCounter = 0;
+    private int streakCounter;
     public TMP_Text streakCounterText;
     private const string ControllerHello = "MANOS_MUSICALES_HELLO";
     private const string ControllerIdentity = "MANOS_MUSICALES_CONTROLLER_V1";
@@ -78,8 +79,9 @@ public class GameManager : MonoBehaviour
         artistText.maxVisibleLines = 2;
         artistText.overflowMode = TextOverflowModes.Overflow;
 
-        progressText.text = FormatPlaybackTime(0);
-        durationText.text = FormatPlaybackTime(DataManager.currentSongLengthMs / 1000.0);
+        songDurationSeconds = Math.Max(0, DataManager.currentSongLengthMs / 1000.0);
+        progressText.text = "0:00";
+        durationText.text = FormatPlaybackTime(songDurationSeconds);
         InitializeProgressMeter();
         streakCounterText.enabled = false;
         resultText.gameObject.SetActive(false);
@@ -192,10 +194,10 @@ public class GameManager : MonoBehaviour
         if (!isPlaying) return;
         // Audio and chart time zero follow the initial note travel delay.
         double progress = Math.Max(0, Math.Min(AudioSettings.dspTime - scheduledChartZeroDspTime,
-            DataManager.currentSongLengthMs / 1000.0));
+            songDurationSeconds));
         progressText.text = FormatPlaybackTime(progress);
-        double duration = DataManager.currentSongLengthMs / 1000.0;
-        UpdateProgressMeter(duration > 0 ? (float)(progress / duration) : 0f);
+        float fraction = songDurationSeconds > 0 ? (float)(progress / songDurationSeconds) : 0f;
+        progressMeter.rectTransform.anchorMax = new Vector2(fraction, 1);
         double now = Clock - runClockOrigin;
         double songEnd = chartOrigin + songPlayback.length;
         // Keep source selection on the main thread so input cannot change mid-frame.
@@ -267,7 +269,6 @@ public class GameManager : MonoBehaviour
             case "Miss":
                 missCount++;
                 streakCounter = 0;
-                streakCounterText.enabled = false;
                 break;
         }
 
@@ -275,10 +276,7 @@ public class GameManager : MonoBehaviour
         resultText.text = result;
         resultText.gameObject.SetActive(true);
         streakCounterText.text = streakCounter.ToString();
-        if (streakCounter > 6)
-        {
-            streakCounterText.enabled = true;
-        }
+        streakCounterText.enabled = streakCounter > 6;
     }
 
     void UpdateScoreDisplay()
@@ -363,12 +361,6 @@ public class GameManager : MonoBehaviour
         fill.anchorMax = new Vector2(0, 1);
         fill.offsetMin = Vector2.zero;
         fill.offsetMax = Vector2.zero;
-        UpdateProgressMeter(0);
-    }
-
-    private void UpdateProgressMeter(float fraction)
-    {
-        progressMeter.rectTransform.anchorMax = new Vector2(Mathf.Clamp01(fraction), 1);
     }
 
     private static string FormatPlaybackTime(double seconds)
@@ -415,6 +407,8 @@ public class GameManager : MonoBehaviour
         goodCount = 0;
         missCount = 0;
         streakCounter = 0;
+        streakCounterText.text = "0";
+        streakCounterText.enabled = false;
         UpdateScoreDisplay();
         isPlaying = true;
         resultText.gameObject.SetActive(false);
