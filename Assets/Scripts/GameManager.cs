@@ -20,6 +20,13 @@ public class GameManager : MonoBehaviour
     private const double AudioSchedulingLeadSeconds = 0.25;
 
     public TextMeshProUGUI resultText;
+    public TMP_Text songText;
+    public TMP_Text artistText;
+    public TMP_Text progressText;
+    public TMP_Text durationText;
+    public Image durationMeter;
+    public Image progressMeter;
+
     private NoteSpawner noteSpawner;
     private AudioSource songAudioSource;
     public static Queue<Note.NoteData> songNoteQueue = new Queue<Note.NoteData>();
@@ -30,9 +37,19 @@ public class GameManager : MonoBehaviour
     private Button nextButton;
     private Button finishButton;
     private bool isPlaying;
+    public static bool IsPaused { get; private set; }
+    private double pauseStartedAt;
+    private double acceptSamplesAfter;
+    private float previousTimeScale;
+    private bool previousAudioPause;
+    private double GameplayElapsed => (IsPaused ? pauseStartedAt : Clock) - runClockOrigin;
+    private double scheduledChartZeroDspTime;
+    private double songDurationSeconds;
     private int perfectCount;
     private int goodCount;
     private int missCount;
+    private int streakCounter;
+    public TMP_Text streakCounterText;
     private const string ControllerHello = "MANOS_MUSICALES_HELLO";
     private const string ControllerIdentity = "MANOS_MUSICALES_CONTROLLER_V1";
     private struct SensorFrame
@@ -49,6 +66,30 @@ public class GameManager : MonoBehaviour
         System.Diagnostics.Stopwatch.Frequency;
     void Start()
     {
+        songText.text = DataManager.currentSongName;
+        songText.textWrappingMode = TextWrappingModes.Normal;
+        songText.fontSize = 34f;
+        songText.fontSizeMin = 28f;
+        songText.fontSizeMax = 34f;
+        songText.enableAutoSizing = true;
+        songText.maxVisibleLines = 2;
+        // Allow the second line beyond the short rectangle; maxVisibleLines caps it.
+        songText.overflowMode = TextOverflowModes.Overflow;
+
+        artistText.text = DataManager.currentSongArtist;
+        artistText.textWrappingMode = TextWrappingModes.Normal;
+        artistText.fontSize = 24f;
+        artistText.fontSizeMin = 20f;
+        artistText.fontSizeMax = 24f;
+        artistText.enableAutoSizing = true;
+        artistText.maxVisibleLines = 2;
+        artistText.overflowMode = TextOverflowModes.Overflow;
+
+        songDurationSeconds = Math.Max(0, DataManager.currentSongLengthMs / 1000.0);
+        progressText.text = "0:00";
+        durationText.text = FormatPlaybackTime(songDurationSeconds);
+        InitializeProgressMeter();
+        streakCounterText.enabled = false;
         resultText.gameObject.SetActive(false);
         noteSpawner = FindAnyObjectByType<NoteSpawner>();
         songAudioSource = GetComponent<AudioSource>();
@@ -157,11 +198,28 @@ public class GameManager : MonoBehaviour
     void Update()
     {
         if (!isPlaying) return;
-        double now = Clock - runClockOrigin;
+        if (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame)
+        {
+            SetPaused(!IsPaused);
+            return;
+        }
+        if (IsPaused)
+        {
+            while (samples.TryDequeue(out _)) { }
+            return;
+        }
+        // Audio and chart time zero follow the initial note travel delay.
+        double progress = Math.Max(0, Math.Min(AudioSettings.dspTime - scheduledChartZeroDspTime,
+            songDurationSeconds));
+        progressText.text = FormatPlaybackTime(progress);
+        float fraction = songDurationSeconds > 0 ? (float)(progress / songDurationSeconds) : 0f;
+        progressMeter.rectTransform.anchorMax = new Vector2(fraction, 1);
+        double now = GameplayElapsed;
         double songEnd = chartOrigin + songPlayback.length;
         // Keep source selection on the main thread so input cannot change mid-frame.
         while (samples.TryDequeue(out SensorFrame frame))
         {
+            if (frame.Time <= acceptSamplesAfter) continue;
             double time = frame.Time - runClockOrigin;
             if (time < 0 || time <= lastKeyboardTime) continue;
             if (frame.Values.All(value => double.IsNaN(value) || double.IsInfinity(value))) continue;
@@ -183,6 +241,43 @@ public class GameManager : MonoBehaviour
         // Drain timestamped samples before expiring notes or completing the song.
         gameplaySession.Advance(Math.Min(now, songEnd));
         if (now >= songEnd) ReturnToSongSelector();
+    }
+
+    private void SetPaused(bool paused)
+    {
+        if (paused == IsPaused) return;
+        if (paused)
+        {
+            pauseStartedAt = Clock;
+            previousTimeScale = Time.timeScale;
+            previousAudioPause = AudioListener.pause;
+            IsPaused = true;
+            AudioListener.pause = true;
+            Time.timeScale = 0f;
+        }
+        else
+        {
+            double resumedAt = Clock;
+            runClockOrigin += resumedAt - pauseStartedAt;
+            acceptSamplesAfter = resumedAt;
+            while (samples.TryDequeue(out _)) { }
+            IsPaused = false;
+            AudioListener.pause = previousAudioPause;
+            Time.timeScale = previousTimeScale;
+        }
+    }
+
+    private void OnDisable()
+    {
+        // End at the frozen session time before restoring global Unity state.
+        if (isPlaying)
+        {
+            FinishAnalytics(false);
+            isPlaying = false;
+            songAudioSource.Stop();
+            noteSpawner.StopSpawning();
+        }
+        SetPaused(false);
     }
 
     private void OnJudged(GameplayNote note, string result)
@@ -219,18 +314,23 @@ public class GameManager : MonoBehaviour
         {
             case "Perfect":
                 perfectCount++;
+                streakCounter++;
                 break;
             case "Good":
                 goodCount++;
+                streakCounter++;
                 break;
             case "Miss":
                 missCount++;
+                streakCounter = 0;
                 break;
         }
 
         UpdateScoreDisplay();
         resultText.text = result;
         resultText.gameObject.SetActive(true);
+        streakCounterText.text = streakCounter.ToString();
+        streakCounterText.enabled = streakCounter > 6;
     }
 
     void UpdateScoreDisplay()
@@ -305,9 +405,26 @@ public class GameManager : MonoBehaviour
         return label;
     }
 
+    private void InitializeProgressMeter()
+    {
+        RectTransform fill = progressMeter.rectTransform;
+        fill.SetParent(durationMeter.rectTransform, false);
+        fill.localRotation = Quaternion.identity;
+        fill.localScale = Vector3.one;
+        fill.anchorMin = Vector2.zero;
+        fill.anchorMax = new Vector2(0, 1);
+        fill.offsetMin = Vector2.zero;
+        fill.offsetMax = Vector2.zero;
+    }
+
+    private static string FormatPlaybackTime(double seconds)
+    {
+        long totalSeconds = (long)Math.Floor(Math.Max(0, seconds));
+        return $"{totalSeconds / 60}:{totalSeconds % 60:00}";
+    }
+
     void StartGame()
     {
-        double scheduledChartZeroDspTime;
         if (noteSpawner == null || songNoteQueue == null || songNoteQueue.Count == 0 ||
             songPlayback == null || songPlayback.length <= 0f ||
             !noteSpawner.StartSpawning(songNoteQueue, AudioSchedulingLeadSeconds,
@@ -343,6 +460,9 @@ public class GameManager : MonoBehaviour
         perfectCount = 0;
         goodCount = 0;
         missCount = 0;
+        streakCounter = 0;
+        streakCounterText.text = "0";
+        streakCounterText.enabled = false;
         UpdateScoreDisplay();
         isPlaying = true;
         resultText.gameObject.SetActive(false);
@@ -353,6 +473,7 @@ public class GameManager : MonoBehaviour
     {
         FinishAnalytics(true);
         isPlaying = false;
+        SetPaused(false);
         songAudioSource.Stop();
         noteSpawner.StopSpawning();
         resultText.gameObject.SetActive(false);
@@ -362,7 +483,7 @@ public class GameManager : MonoBehaviour
     private void FinishAnalytics(bool finished)
     {
         if (gameplaySession == null) return;
-        double elapsed = Clock - runClockOrigin;
+        double elapsed = GameplayElapsed;
         double end = Math.Min(elapsed, chartOrigin + songPlayback.length);
         double completion = finished ? 100 : Math.Max(0, elapsed - chartOrigin) / songPlayback.length * 100;
         // Keep normal completion callbacks connected so final-window misses reach
@@ -400,14 +521,7 @@ public class GameManager : MonoBehaviour
 
         if (error == null)
         {
-            try
-            {
-                Directory.Delete(DataManager.tmpDownloadDir, true);
-            }
-            finally
-            {
-                SceneManager.LoadScene("Menu");
-            }
+            SceneManager.LoadScene("Menu");
         }
         else
         {
@@ -420,6 +534,7 @@ public class GameManager : MonoBehaviour
     void OnDestroy()
     {
         if (isPlaying) FinishAnalytics(false);
+        SetPaused(false);
         running = false;
         serialThread?.Join(1000);
         // The worker owns and disposes the port, including during discovery.

@@ -4,6 +4,8 @@ using Supabase;
 using Supabase.Gotrue.Exceptions;
 using System;
 using System.Threading.Tasks;
+using System.IO;
+using System.Linq;
 using Epmr.Gameplay;
 using FunctionsException = Supabase.Functions.Exceptions.FunctionsException;
 
@@ -37,6 +39,9 @@ public class DataManager : MonoBehaviour
         new List<Epmr.Gameplay.GameplaySession>();
 
     public static int currentSongId;
+    public static string currentSongName;
+    public static string currentSongArtist;
+    public static long currentSongLengthMs;
     public static HashSet<int> playlistSongIds = null;
     public static string playlistSessionId;
     public static string playlistSessionStartedAt;
@@ -47,7 +52,6 @@ public class DataManager : MonoBehaviour
     public const double ReleaseThreshold = GameplaySession.ReleaseThreshold;
     public static bool IsSignedIn => !string.IsNullOrEmpty(supabase.Auth.CurrentSession?.AccessToken)
         && supabase.Auth.CurrentUser != null;
-    public static string tmpDownloadDir;
     public static bool IsUploadingAnalytics { get; private set; }
 
     public static SessionRecord CreateSession(DateTime startedAtUtc)
@@ -208,41 +212,100 @@ public class DataManager : MonoBehaviour
         [Supabase.Postgrest.Attributes.Column("artist")] public string Artist { get; set; }
         [Supabase.Postgrest.Attributes.Column("notes_chart")] public string Chart { get; set; }
         [Supabase.Postgrest.Attributes.Column("song_ogg")] public string Audio { get; set; }
+        [Supabase.Postgrest.Attributes.Column("length")] public long LengthMs { get; set; }
     }
 
-    public static async Task<List<SongScanning.SongInfo>> LoadUserPlaylist(string downloadDirectory)
+    [Supabase.Postgrest.Attributes.Table("Playlist")]
+    public class PlaylistRow : Supabase.Postgrest.Models.BaseModel
     {
-        tmpDownloadDir = downloadDirectory;
+        [Supabase.Postgrest.Attributes.Column("playlistID")] public int PlaylistId { get; set; }
+        [Supabase.Postgrest.Attributes.Column("userID")] public int UserId { get; set; }
+    }
+
+    public static async Task<List<SongScanning.SongInfo>> LoadUserPlaylist(string cacheRoot)
+    {
         if (!IsSignedIn) throw new InvalidOperationException("Sign in before loading your playlist.");
-        // PostgREST follows PlaylistSong_playlist_fkey, which joins both
-        // playlistID and userID. RLS restricts playlists to the signed-in user.
-        var response = await supabase.From<SongRow>()
-            .Select("songID,name,artist,notes_chart,song_ogg,PlaylistSong!inner(Playlist!inner(is_active))")
-            .Filter("PlaylistSong.Playlist.is_active", Supabase.Postgrest.Constants.Operator.Equals, "true")
+        var playlists = await supabase.From<PlaylistRow>()
+            .Select("playlistID,userID")
+            .Filter("is_active", Supabase.Postgrest.Constants.Operator.Equals, "true")
             .Get();
-        if (response.Models.Count == 0)
-            throw new InvalidOperationException("Configure an active playlist with songs online, then retry.");
-        response.Models.Sort((left, right) => left.SongId.CompareTo(right.SongId));
+        if (playlists.Models.Count != 1)
+            throw new InvalidOperationException("Please set one active playlist, then retry.");
+        var playlist = playlists.Models[0];
+        string downloadDirectory = Path.Combine(cacheRoot, playlist.UserId.ToString(), playlist.PlaylistId.ToString());
+        // Filter both parts of the composite playlist key; RLS restricts access to this user.
+        var response = await supabase.From<SongRow>()
+            .Select("songID,name,artist,length,notes_chart,song_ogg,PlaylistSong!inner(playlistID,userID)")
+            .Filter("PlaylistSong.playlistID", Supabase.Postgrest.Constants.Operator.Equals, playlist.PlaylistId.ToString())
+            .Filter("PlaylistSong.userID", Supabase.Postgrest.Constants.Operator.Equals, playlist.UserId.ToString())
+            .Get();
+        var songs = response.Models;
+        if (songs.Count == 0)
+            throw new InvalidOperationException("Please set one active playlist, then retry.");
+        if (songs.Any(song => string.IsNullOrWhiteSpace(song.Chart) || string.IsNullOrWhiteSpace(song.Audio)))
+            throw new InvalidOperationException("A playlist song is missing its asset paths.");
+        songs.Sort((left, right) => left.SongId.CompareTo(right.SongId));
+
+        await CachePlaylist(songs, downloadDirectory);
+
         var found = new List<SongScanning.SongInfo>();
-        foreach (var song in response.Models)
+        foreach (var song in songs)
         {
-            int id = song.SongId;
-            if (string.IsNullOrWhiteSpace(song.Chart) || string.IsNullOrWhiteSpace(song.Audio))
-                throw new InvalidOperationException("A playlist song is missing its asset paths.");
-            string directory = System.IO.Path.Combine(downloadDirectory, id.ToString());
-            System.IO.Directory.CreateDirectory(directory);
-            string chart = System.IO.Path.Combine(directory, "notes.chart");
-            string audio = System.IO.Path.Combine(directory, "song.ogg");
-            var bucket = supabase.Storage.From("songs");
-            System.IO.File.WriteAllBytes(chart, await bucket.Download(song.Chart, (EventHandler<float>)null));
-            System.IO.File.WriteAllBytes(audio, await bucket.Download(song.Audio, (EventHandler<float>)null));
+            string directory = Path.Combine(downloadDirectory, song.SongId.ToString());
             string artist = song.Artist ?? string.Empty;
             found.Add(new SongScanning.SongInfo {
-                songId = id, fileInfo = new System.IO.FileInfo(chart), playbackFileInfo = new System.IO.FileInfo(audio),
-                name = song.Name, artist = artist,
-                displayArtist = artist + " - " + song.Name, displayName = song.Name + " - " + artist
+                songId = song.SongId,
+                lengthMs = song.LengthMs,
+                fileInfo = new FileInfo(Path.Combine(directory, "notes.chart")),
+                playbackFileInfo = new FileInfo(Path.Combine(directory, "song.ogg")),
+                name = song.Name,
+                artist = artist,
+                displayArtist = artist + " - " + song.Name,
+                displayName = song.Name + " - " + artist
             });
         }
         return found;
+    }
+
+    private static async Task CachePlaylist(List<SongRow> songs, string directory)
+    {
+        string completionFile = Path.Combine(directory, ".complete");
+        string manifest = string.Join("\n", songs.Select(song => $"{song.SongId}:{song.Chart}:{song.Audio}"));
+        // Audio and chart files rarely change, so cached playlists are unlikely to go out of date
+        bool cached = File.Exists(completionFile) && File.ReadAllText(completionFile) == manifest
+            && songs.All(song => HasCachedFile(directory, song.SongId, "notes.chart")
+                && HasCachedFile(directory, song.SongId, "song.ogg"));
+        if (cached) return;
+
+        if (Directory.Exists(directory)) Directory.Delete(directory, true);
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var bucket = supabase.Storage.From("songs");
+            foreach (var song in songs)
+            {
+                string songDirectory = Path.Combine(directory, song.SongId.ToString());
+                Directory.CreateDirectory(songDirectory);
+                byte[] chart = await bucket.Download(song.Chart, (EventHandler<float>)null);
+                byte[] audio = await bucket.Download(song.Audio, (EventHandler<float>)null);
+                if (chart.Length == 0 || audio.Length == 0)
+                    throw new InvalidOperationException("A playlist song download was empty.");
+                File.WriteAllBytes(Path.Combine(songDirectory, "notes.chart"), chart);
+                File.WriteAllBytes(Path.Combine(songDirectory, "song.ogg"), audio);
+            }
+            // Publish the cache only after every chart and audio file has been saved.
+            File.WriteAllText(completionFile, manifest);
+        }
+        catch
+        {
+            Directory.Delete(directory, true);
+            throw;
+        }
+    }
+
+    private static bool HasCachedFile(string directory, int songId, string filename)
+    {
+        var file = new FileInfo(Path.Combine(directory, songId.ToString(), filename));
+        return file.Exists && file.Length > 0;
     }
 }

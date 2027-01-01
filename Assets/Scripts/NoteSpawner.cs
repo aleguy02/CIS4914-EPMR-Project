@@ -113,7 +113,7 @@ public class NoteSpawner : MonoBehaviour
 
     private void SpawnDueNotes()
     {
-        if (pendingNotes == null)
+        if (GameManager.IsPaused || pendingNotes == null)
         {
             return;
         }

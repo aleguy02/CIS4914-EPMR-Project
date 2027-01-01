@@ -1,8 +1,10 @@
 using UnityEngine;
+using TMPro;
 
 public class StrengthMeter : MonoBehaviour
 {
     [SerializeField] private Transform strengthMeterBar;
+    [SerializeField] private TextMeshPro measurementText;
     private SpriteRenderer barRenderer;
     private Vector3 fullScale;
     private Vector3 fullPosition;
@@ -46,5 +48,7 @@ public class StrengthMeter : MonoBehaviour
         strengthMeterBar.localPosition = fullPosition + strengthMeterBar.localRotation *
             (Vector3.up * spriteBottom * (fullScale.y - scale.y));
         barRenderer.enabled = fill > 0;
+
+        measurementText.text = force.ToString("F2") + " lbs.";
     }
 }

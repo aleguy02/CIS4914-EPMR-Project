@@ -62,7 +62,7 @@ public class Note : MonoBehaviour
 
     void Update()
     {
-        if (!initialized)
+        if (GameManager.IsPaused || !initialized)
         {
             return;
         }
@@ -79,7 +79,7 @@ public class Note : MonoBehaviour
 
     private double RefreshPosition()
     {
-        if (!initialized)
+        if (GameManager.IsPaused || !initialized)
         {
             return 0;
         }
